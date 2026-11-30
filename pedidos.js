@@ -348,6 +348,7 @@ function _pedEditor(){
           <input type="search" id="ped-cat-q" placeholder="SKU o descripción del catálogo del proveedor (Enter)" style="flex:1;min-width:200px" onkeydown="if(event.key==='Enter')pedBuscarCat()">
           <label class="c-tog" title="Todo el catálogo del proveedor (no solo lo que ya compramos). Naranja = activo"><input type="checkbox" id="ped-cat-todos" onchange="pedBuscarCat()"><span class="eico">${ico('lista')}</span></label>
           <label class="c-tog" title="Solo los artículos que están por debajo de su mínimo de reposición. Naranja = activo"><input type="checkbox" id="ped-cat-bajo" onchange="document.getElementById('ped-cat').innerHTML=_pedCatHtml()"><span class="eico">${ico('bajarflecha')}</span></label>
+          <label class="c-tog" title="Ver también los artículos discontinuados, para poder volver a pedirlos (salen marcados «Discontinuado»). Naranja = activo"><input type="checkbox" id="ped-cat-disc" onchange="pedBuscarCat()"><span class="eico">${ico('archivo')}</span></label>
           <span id="ped-cat-res" class="mini" style="display:inline-flex;align-items:center;gap:6px"></span>
         </div>
         <div id="ped-cat">${_pedCatHtml()}</div>
@@ -382,9 +383,11 @@ async function pedBuscarCat(){
   if (!pedEd.proveedor_nombre){ document.getElementById('ped-cat').innerHTML = '<div class="mini" style="padding:8px">Primero elegí el proveedor.</div>'; return; }
   const q = document.getElementById('ped-cat-q')?.value || '';
   const todos = !!document.getElementById('ped-cat-todos')?.checked;
+  // (30-nov, JP) «que se pueda» pedir un discontinuado directo desde el pedido: no aparecen salvo que se prenda este botón
+  const disc = !!document.getElementById('ped-cat-disc')?.checked;
   document.getElementById('ped-cat').innerHTML = '<div class="mini" style="padding:8px">Buscando…</div>';
   const {data, error} = await sb.rpc('compras_pedido_catalogo', {p_cuit: pedEd.proveedor_cuit || null,
-    p_nombre: pedEd.proveedor_nombre, p_busca: q || null, p_todos: todos, p_prueba: MODO_PRUEBA, p_meses: PED_MESES});
+    p_nombre: pedEd.proveedor_nombre, p_busca: q || null, p_todos: todos, p_prueba: MODO_PRUEBA, p_meses: PED_MESES, p_discontinuados: disc});
   if (error){ document.getElementById('ped-cat').innerHTML = `<div class="alerta">${esc(error.message)}</div>`; return; }
   pedCat = data || [];
   // (28-sep, JP) Arriba lo que MÁS hay que pedir para completar el mínimo; después
@@ -442,7 +445,7 @@ function _pedCatHtml(){
   const ya = new Set(pedEd.lineas.map(l => (l.sku||'').toUpperCase()));
   const soloBajo = !!document.getElementById('ped-cat-bajo')?.checked;
   const filas = pedCat.map((a, i) => ({a, i})).filter(x => !soloBajo || _pedFalta(x.a) > 0);
-  const faltan = pedCat.map((a, i) => ({a, i})).filter(x => _pedFalta(x.a) > 0 && !ya.has(String(x.a.sku).toUpperCase()));
+  const faltan = pedCat.map((a, i) => ({a, i})).filter(x => _pedFalta(x.a) > 0 && !x.a.discontinuado && !ya.has(String(x.a.sku).toUpperCase()));
   const sinMin = pedCat.filter(a => a.falta_minimo == null).length;
   // (8-oct, JP) el resumen y el "agregar todo lo que falta" van en el renglón de filtros, como íconos
   setTimeout(() => { const r = document.getElementById('ped-cat-res'); if (!r) return;
@@ -459,7 +462,7 @@ function _pedCatHtml(){
       <th class="num" style="width:44px">Cant.</th><th></th></tr></thead>
     <tbody>${filas.map(({a, i}) => { const f = _pedFalta(a); return `<tr>
       <td title="${a.codigo_proveedor ? 'Código del proveedor: ' + esc(a.codigo_proveedor) : ''}"><b>${esc(a.sku)}</b>${_pedPres(a).length > 1 ? `<div>${_pedPresSel('ped-cp-' + i, _pedPres(a), a.codigo_proveedor || a.descripcion_proveedor, `pedPresCat(${i}, this.value)`)}</div>` : ''}</td>
-      <td>${_pedPackChip(_pedPk(a))}<span class="desc" title="${esc(a.descripcion||'')}">${esc(a.descripcion||'')}</span></td>
+      <td data-valor="${esc(a.descripcion||'')}">${_pedPackChip(_pedPk(a))}<span class="desc" title="${esc(a.descripcion||'')}">${esc(a.descripcion||'')}</span>${a.discontinuado ? ' <span class="mini" style="background:#b453091a;color:#b45309;border-radius:999px;padding:1px 8px;white-space:nowrap" title="Artículo discontinuado: no entra en «agregar todo lo que falta». Si se recibe mercadería, desde enero se reactiva solo.">Discontinuado</span>' : ''}</td>
       ${_PED_LOC.map(l => `<td class="num" data-valor="${_pedEstadoStk(a['stock_' + l[0]])}" data-orden="${Number(a['stock_' + l[0]]) || 0}">${_pedStk(a['stock_' + l[0]], a['min_' + l[0]])}</td>`).join('')}
       <td class="num" data-valor="${_pedEstadoStk(a.stock_total)}" data-orden="${Number(a.stock_total) || 0}"><b>${_pedN(a.stock_total)}</b></td>
       <td class="num">${a.vendido == null ? '<span class="mini" title="Sin ventas en ese período">—</span>' : _pedN(a.vendido)}</td>
@@ -475,7 +478,7 @@ function _pedCatHtml(){
 }
 function pedAgregarBajoMinimo(){
   const ya = new Set(pedEd.lineas.map(l => (l.sku||'').toUpperCase()));
-  const lista = pedCat.filter(a => _pedFalta(a) > 0 && !ya.has(String(a.sku).toUpperCase()));
+  const lista = pedCat.filter(a => _pedFalta(a) > 0 && !a.discontinuado && !ya.has(String(a.sku).toUpperCase()));   // los discontinuados se agregan de a uno, a propósito
   if (!lista.length) return;
   if (!confirm(`Se agregan ${lista.length} artículo(s) con la cantidad que falta para volver al mínimo. Después podés ajustar cada renglón. ¿Seguimos?`)) return;
   for (const a of lista){ const pk = _pedPk(a);
@@ -493,6 +496,7 @@ function pedPresCat(i, j){
 }
 function pedAgregarCat(i){
   const a = pedCat[i]; if (!a) return;
+  if (a.discontinuado && !confirm(`${a.sku} está discontinuado. ¿Lo agregás igual al pedido?`)) return;
   const pk = _pedPk(a);
   const n = nmParse(document.getElementById('ped-cq-' + i)?.value || '1');
   if (!(n > 0)){ alert('Poné una cantidad mayor a 0.'); return; }
