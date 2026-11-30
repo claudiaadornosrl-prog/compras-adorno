@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'compras-v275-pedir-discontinuados';
+const CACHE_VERSION = 'compras-v276-manual-discontinuados';
 const ASSETS = ['./', './index.html', './manual.js', './op-pdf.js', './logo-ca.png', './firma-jp.jpg', './pedidos.js', './adorno-tablas.js', './equiv-import.js', './juegos.js', './manifest.webmanifest',
                 './fonts/URWGothic-Book.ttf'];
 self.addEventListener('install', e => {
