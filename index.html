@@ -1150,7 +1150,9 @@ const _AUT_CONSULTAS = new Set(('compras_bandeja,compras_cc_cliente_movs,compras
   'compras_resolver_articulo,compras_rg830_ultima,compras_soy_admin,compras_sugerir_pendientes,hub_puede_ver,hub_puedo,hub_mis_locales,hub_modulos,stock_desgloses_pendientes,stock_juegos_listar,' +
   // escriben algo interno pero son consultas para quien las usa: constatación en ARCA, pedirle al motor que lea, numerar el certificado al abrir su PDF, textos y listas
   'compras_arca_estado,compras_arca_pedir,compras_pedir_motor,compras_op_certificados,compras_poliza_pendientes,compras_proveedor_equiv_desc,compras_proveedor_factura_lista,compras_remito_txt,' +
-  'compras_cierre_registrar,compras_cierre_grupo_registrar').split(','));
+  'compras_cierre_registrar,compras_cierre_grupo_registrar,' +
+  // (4-dic-2026) cuenta de cobro (Tesorería) y altas pendientes de autorización: lecturas
+  'tesoreria_pago_destino_ver,compras_proveedores_altas_pendientes,compras_proveedor_alta_estado').split(','));
 const _AUT_TABLAS_LIBRES = new Set(['compras_eventos', 'compras_config']);
 const _AUT_NOMBRES = {compras_contabilizar: 'Contabilizar el comprobante', compras_rechazar: 'Rechazar el comprobante', compras_corregir_importes: 'Corregir los importes del comprobante',
   compras_renglones_guardar: 'Guardar los renglones del comprobante', compras_cargar_sin_factura: 'Cargar un gasto sin factura', compras_op_emitir: 'Emitir la orden de pago',
@@ -1164,7 +1166,8 @@ const _AUT_NOMBRES = {compras_contabilizar: 'Contabilizar el comprobante', compr
   compras_documentos: 'Modificar el comprobante', compras_regimenes: 'Modificar los regímenes de retención', compras_equivalencias: 'Modificar las equivalencias',
   compras_equiv_ignorados: 'Modificar las equivalencias', compras_conceptos: 'Modificar el concepto', compras_remitos: 'Modificar el remito', compras_meses_cerrados: 'Cerrar o reabrir el mes',
   compras_envios_estudio: 'Enviar por mail', compras_op_envios: 'Anotar el envío de la orden de pago', compras_proveedor_datos: 'Guardar los datos del proveedor',
-  compras_motor_feedback: 'Avisar un problema de lectura', compras_sucursales: 'Modificar las sucursales'};
+  compras_motor_feedback: 'Avisar un problema de lectura', compras_sucursales: 'Modificar las sucursales',
+  tesoreria_pago_destino_cargar: 'Cargar la cuenta de cobro del proveedor'};
 // (13-nov, JP) Permisos por función desde el Hub (ícono de persona → Permisos). Cada operación pertenece a una función
 // de hub_funciones; hub_puedo(id) dice cómo está para el perfil de la sesión: 'h' habilitada (no pide nada),
 // 'a' pide permiso (la ventana de usuario y clave), 'o' oculta (no se puede). Lo que no está en este mapa, o si
@@ -1183,8 +1186,10 @@ const _HUB_FUNC = {
   compras_guardar_equivalencia: 'compras.conceptos_equiv', compras_equivalencias_importar: 'compras.conceptos_equiv', compras_crear_concepto: 'compras.conceptos_equiv',
   compras_equivalencias: 'compras.conceptos_equiv', compras_equiv_ignorados: 'compras.conceptos_equiv',
   compras_concepto_renombrar: 'compras.ajustes_admin', compras_conceptos: 'compras.ajustes_admin', compras_motor_feedback: 'compras.ajustes_admin',
-  compras_meses_cerrados: 'compras.cerrar_mes'};
-const _HUB_NOMBRE = {'compras.contabilizar': 'Contabilizar, corregir importes, cargar gasto sin factura', 'compras.rechazar': 'Rechazar una factura', 'compras.emitir_op': 'Emitir o anular una orden de pago',
+  compras_meses_cerrados: 'compras.cerrar_mes',
+  // (4-dic-2026) la cuenta de cobro vive en Tesorería y su función exige ESE permiso del Hub: se carga aparte para leer cómo está (_pfCuentaGuardar)
+  tesoreria_pago_destino_cargar: 'tes.pagos_pendientes'};
+const _HUB_NOMBRE = {'tes.pagos_pendientes': 'Cargar la cuenta de cobro de un proveedor (Tesorería)', 'compras.contabilizar': 'Contabilizar, corregir importes, cargar gasto sin factura', 'compras.rechazar': 'Rechazar una factura', 'compras.emitir_op': 'Emitir o anular una orden de pago',
   'compras.proveedores_editar': 'Dar de alta o editar un proveedor', 'compras.retenciones_config': 'Configurar los regímenes de retención', 'compras.pedidos': 'Armar, enviar y recibir pedidos a proveedores',
   'compras.mercaderia': 'Remitos y TXT para el Dragonfish', 'compras.conceptos_equiv': 'Crear conceptos y equivalencias de códigos', 'compras.ajustes_admin': 'Renombrar conceptos, RG 830, avisos del motor',
   'compras.cerrar_mes': 'Cerrar o reabrir el mes enviado al estudio'};
@@ -2892,9 +2897,21 @@ async function buscarProveedores(){
       _provCache.forEach(p => { p.arca = porCuit[String(p.cuit||'').replace(/\D/g,'')] || null; });
     }
   } catch(e){ console.warn('arca', e); }
+  // (4-dic-2026, JP) altas pendientes de su autorización (o rechazadas): son pocas, se traen aparte
+  try {
+    const { data: al } = await sb.from('compras_proveedor_datos').select('codigo,alta_estado,alta_motivo').neq('alta_estado', 'autorizado');
+    const porCod = Object.fromEntries((al||[]).map(a => [a.codigo, a]));
+    _provCache.forEach(p => { p.alta_estado = (porCod[p.codigo] || {}).alta_estado || 'autorizado'; p.alta_motivo = (porCod[p.codigo] || {}).alta_motivo || ''; });
+  } catch(e){ console.warn('altas', e); }
   pintarProveedores();
 }
 
+// (4-dic-2026, JP) «Cargar sí, pagar no»: el alta nueva espera la firma de JP; mientras tanto se cargan sus facturas pero no se le paga
+function _altaChip(p){
+  if (p.alta_estado === 'pendiente') return '<span class="mini" style="background:#fef0c7;color:#8a5a00;border-radius:999px;padding:1px 8px;font-weight:700;white-space:nowrap" title="Alta pendiente de la autorización de JP: se pueden cargar y contabilizar sus facturas, pero todavía no se le puede emitir una orden de pago ni cargarle la cuenta de cobro.">Pendiente de autorización</span>';
+  if (p.alta_estado === 'rechazado') return `<span class="mini" style="background:#fde2e2;color:#a11d1d;border-radius:999px;padding:1px 8px;font-weight:700;white-space:nowrap" title="JP rechazó el alta${p.alta_motivo ? ': ' + _mEscP(p.alta_motivo) : ''}">Alta rechazada</span>`;
+  return '';
+}
 function pintarProveedores(){
   const cont = document.getElementById('prov-lista'); if (!cont) return;
   const f = _provFil;
@@ -2919,6 +2936,7 @@ function pintarProveedores(){
         ${p.es_exterior ? `<span class="eico" style="background:#ede9fe;color:#5b21b6" title="Proveedor del exterior">${ico('mundo','s')}</span>` : ''}
         ${p.origen === 'manual' ? `<span class="eico" style="color:#475569" title="Creado a mano en el módulo">${ico('mano','s')}</span>` : ''}
         ${!p.activo ? `<span class="eico" style="background:#fee2e2;color:#991b1b" title="Inactivo">${ico('apagado','s')}</span>` : ''}
+        ${_altaChip(p)}
         ${p.copias_mismo_cuit > 1 ? `<span class="eico" style="background:#fef3c7;color:#b45309" title="Dragonfish tiene ${p.copias_mismo_cuit} fichas con este mismo CUIT: cargá los datos en una sola">${ico('alerta','s')}</span>` : ''}
       </div></td>
       <td style="font-variant-numeric:tabular-nums;white-space:nowrap">${_mEscP(p.cuit || '—')}
@@ -3118,6 +3136,7 @@ async function fichaProveedor(i){
       ${p.facturas ? ` · ${p.facturas} facturas por ${_fmtP(p.total_comprado)}` : ' · todavía sin facturas cargadas'}
     </div>
     <div class="pf-chips">
+      ${p.alta_estado === 'pendiente' ? '<span class="pf-chip amb" title="Se cargan sus facturas, pero no se le emite orden de pago ni se le carga cuenta de cobro hasta que JP autorice el alta">Alta pendiente de autorización</span>' : p.alta_estado === 'rechazado' ? `<span class="pf-chip rojo" title="${_mEscP(p.alta_motivo || '')}">Alta rechazada</span>` : ''}
       ${Number(p.saldo_cc) ? `<span class="pf-chip rojo">Saldo CC ${_fmtP(p.saldo_cc)}</span>` : ''}
       ${p.condicion_pago ? `<span class="pf-chip">Paga a ${_mEscP(p.condicion_pago)}</span>` : ''}
       ${p.cond_iva ? `<span class="pf-chip">${_mEscP(_condIvaTxt[p.cond_iva] || p.cond_iva)}</span>` : ''}
@@ -3129,7 +3148,7 @@ async function fichaProveedor(i){
 
     ${_secP('datos', 'tarjeta', 'Datos comerciales',
       ivaDif ? `⚠ IVA: ARCA dice ${_mEscP(_condIvaTxt[p.arca.cond_iva] || p.arca.cond_iva)}` :
-      [p.sku ? 'SKU ' + _mEscP(p.sku) : 'sin SKU', p.condicion_pago ? 'paga a ' + _mEscP(p.condicion_pago) : 'sin condición de pago', p.cond_iva ? _mEscP(p.cond_iva) : null, p.cbu ? 'CBU cargado' : null].filter(Boolean).join(' · '), `
+      [p.sku ? 'SKU ' + _mEscP(p.sku) : 'sin SKU', p.condicion_pago ? 'paga a ' + _mEscP(p.condicion_pago) : 'sin condición de pago', p.cond_iva ? _mEscP(p.cond_iva) : null].filter(Boolean).join(' · '), `
     <div class="hint" style="margin-bottom:10px;">Lo que el módulo necesita para pagarle y para los listados del estudio. Si no lo tenés, dejalo vacío: se puede completar después.</div>
     ${ivaDif ? `<div class="pf-aviso" id="pf-iva-aviso">${ico('alerta','s')} La ficha dice <b>${_mEscP(_condIvaTxt[p.cond_iva] || p.cond_iva || 'sin definir')}</b> pero ARCA informa <b>${_mEscP(_condIvaTxt[p.arca.cond_iva] || p.arca.cond_iva)}</b>. Impacta en retenciones y Libro IVA.
       <button class="btn" type="button" onclick="document.getElementById('pf-iva').value='${_mEscP(p.arca.cond_iva)}';document.getElementById('pf-iva').dispatchEvent(new Event('change'));this.closest('.pf-aviso').remove();_resP('datos','IVA tomado de ARCA · guardá la ficha',true)">${ico('ok','s')} Usar lo de ARCA</button></div>` : ''}
@@ -3151,9 +3170,9 @@ async function fichaProveedor(i){
     <div class="pf-g"><h4>Pago</h4><div class="pf-grid">
       <label>Condición de pago<select id="pf-cond">${cp.map(v => `<option value="${v}" ${(p.condicion_pago||'')===v?'selected':''}>${v||'— sin definir —'}</option>`).join('')}</select></label>
       <label>Moneda habitual<select id="pf-moneda">${['ARS','USD','EUR'].map(m => `<option ${(p.moneda_habitual||'ARS')===m?'selected':''}>${m}</option>`).join('')}</select></label>
-      <label>CBU<input id="pf-cbu" value="${_mEscP(p.cbu||'')}" placeholder="22 dígitos"></label>
-      <label>Alias<input id="pf-alias" value="${_mEscP(p.alias_cbu||'')}"></label>
-    </div></div>
+    </div>
+    <div id="pf-cta" style="margin-top:10px">${(setTimeout(() => _pfCuenta(p.codigo), 0), '')}</div>
+    </div>
     <div class="pf-g"><h4>Mercadería</h4><div class="pf-grid">
       <label>Equivalencias
         <select id="pf-eqdesc" onchange="(async(sel)=>{const r=await sb.rpc('compras_proveedor_equiv_desc',{p_codigo:'${_mEscP(p.codigo)}',p_valor:sel.value==='1'});if(r.error)avisoError(r.error.message);else _resP('datos','Equivalencias: '+(sel.value==='1'?'por código + descripción':'por código'),true);})(this)" title="Cómo se traduce su código a nuestro SKU. Por CÓDIGO: cada código del proveedor es un artículo nuestro. Por CÓDIGO + DESCRIPCIÓN (Los Naranjos): factura un solo código y el color va en la descripción, así que la equivalencia se carga por código + descripción; si una descripción no tiene la suya, se usa la del código entero. Se guarda al cambiarlo.">
@@ -3281,12 +3300,94 @@ window.ADORNO_ASISTENTE_SIN_GUARDAR = () => {
   if (document.getElementById('rem-overlay')) return 'hay un remito a medio cargar';
   return '';
 };
+// ═══ Cuenta de cobro del proveedor (4-dic-2026, JP) ═══
+// Vive en UN solo lugar: Tesorería (tesoreria_pago_destinos), porque a veces cobra un tercero y porque desde el 1-ene los
+// pagos por transferencia salen por Mercado Pago con la firma de JP. Acá solo se muestra (tesoreria_pago_destino_ver) y se
+// carga o cambia (tesoreria_pago_destino_cargar): toda carga queda PENDIENTE hasta que JP la apruebe en Tesorería.
+async function _pfCuenta(codigo){
+  const p = _provCache.find(x => x.codigo === codigo), el = document.getElementById('pf-cta'); if (!p || !el) return;
+  const cuit = String(p.cuit || '').replace(/\D/g, '');
+  const tit = '<div style="font-weight:700;font-size:13px;margin-bottom:4px">Cuenta de cobro</div>';
+  if (p.es_exterior || cuit.length !== 11){ el.innerHTML = tit + '<div class="hint">Los proveedores del exterior no se pagan por transferencia desde acá: no llevan cuenta de cobro.</div>'; return; }
+  el.innerHTML = tit + '<div class="hint">Buscando la cuenta de cobro…</div>';
+  const { data: c, error } = await sb.rpc('tesoreria_pago_destino_ver', { p_cuit: cuit, p_codigo: null });
+  if (!document.getElementById('pf-cta')) return;
+  if (error){ el.innerHTML = tit + `<div class="hint" style="color:#b91c1c">No pude leer la cuenta de cobro: ${_mEscP(error.message)}</div>`; return; }
+  const C = c || {tiene: false}, pend = p.alta_estado && p.alta_estado !== 'autorizado';
+  const boton = pend ? '<span class="hint">No se puede cargar la cuenta hasta que JP autorice el alta del proveedor.</span>'
+    : `<button class="btn" type="button" onclick="_pfCuentaForm('${_mEscP(codigo)}')">${ico(C.tiene ? 'lapiz' : 'mas', 's')} ${C.tiene ? 'Cambiar la cuenta' : 'Cargar la cuenta'}</button>`;
+  const chip = (cl, t, ti) => `<span class="pf-chip ${cl}" style="border:1px solid #e7d9cc" title="${ti}">${t}</span>`;
+  el.innerHTML = tit + (!C.tiene ? `<div class="hint" style="margin-bottom:6px">Todavía no tiene una cuenta de cobro cargada. Sin cuenta aprobada por JP no se le puede transferir.</div>${boton}`
+    : `<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:6px">
+        ${C.estado === 'aprobada' ? chip('', 'Aprobada por JP', 'Aprobada' + (C.aprobado_at ? ' el ' + _fechaTs(C.aprobado_at) : '')) : chip('amb', 'Pendiente de que la apruebe JP', 'Cargada' + (C.cargado_por ? ' por ' + _mEscP(String(C.cargado_por).split('@')[0]) : '') + (C.cargado_at ? ' el ' + _fechaTs(C.cargado_at) : '') + '. Hasta que JP la apruebe no se le transfiere.')}
+        ${C.es_tercero ? chip('rojo', 'Cobra un tercero', 'El titular de la cuenta no es el proveedor') : ''}</div>
+      <div style="font-size:13.5px;line-height:1.6"><b>${_mEscP(C.titular || '')}</b> · CUIT ${_mEscP(C.titular_cuit || '')}<br>
+        ${C.cbu ? 'CBU/CVU <span style="font-variant-numeric:tabular-nums">' + _mEscP(C.cbu) + '</span>' : ''}${C.alias ? (C.cbu ? ' · ' : '') + 'Alias ' + _mEscP(C.alias) : ''}${C.mp_email ? ((C.cbu || C.alias) ? ' · ' : '') + 'Mercado Pago ' + _mEscP(C.mp_email) : ''}</div>
+      <div style="margin-top:8px">${boton}</div>`);
+}
+function _pfCuentaForm(codigo){
+  const p = _provCache.find(x => x.codigo === codigo), el = document.getElementById('pf-cta'); if (!p || !el) return;
+  el.innerHTML = `<div style="font-weight:700;font-size:13px;margin-bottom:4px">Cuenta de cobro</div>
+    <div class="pf-aviso">${ico('alerta','s')} Confirmá el CBU con el proveedor por un canal que ya conozcas (no por un mail que pide cambiarlo). La cuenta queda <b>pendiente</b> hasta que JP la apruebe en Tesorería.</div>
+    <div class="pf-grid">
+      <label>Titular de la cuenta<input id="pc-tit" value="${_mEscP(p.nombre || '')}"></label>
+      <label>CUIT del titular<input id="pc-cuit" value="${_mEscP(String(p.cuit || '').replace(/\D/g, ''))}" inputmode="numeric" placeholder="11 números"></label>
+      <label>CBU o CVU<input id="pc-cbu" inputmode="numeric" placeholder="22 números"></label>
+      <label>Alias<input id="pc-alias"></label>
+      <label>Mail de Mercado Pago <span class="hint" style="font-weight:400">(si no hay CBU)</span><input id="pc-mp" type="email"></label>
+    </div>
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:10px">
+      <button class="btn" type="button" onclick="_pfCuenta('${_mEscP(codigo)}')">Cancelar</button>
+      <button class="btn primary" type="button" id="pc-ok" onclick="_pfCuentaGuardar('${_mEscP(codigo)}')">${ico('guardar','s')} Mandar a aprobar</button></div>`;
+  document.getElementById('pc-cbu').focus();
+}
+async function _pfCuentaGuardar(codigo){
+  const p = _provCache.find(x => x.codigo === codigo); if (!p) return;
+  const g = id => (document.getElementById(id)?.value || '').trim(), dig = s => s.replace(/\D/g, '');
+  const cbu = dig(g('pc-cbu')), tcuit = dig(g('pc-cuit'));
+  if (!g('pc-tit')) return alert('Poné el titular de la cuenta.');
+  if (tcuit.length !== 11) return alert('El CUIT del titular tiene que tener 11 números.');
+  if (!cbu && !g('pc-mp')) return alert('Cargá el CBU/CVU o el mail de Mercado Pago.');
+  if (cbu && cbu.length !== 22) return alert(`El CBU/CVU tiene ${cbu.length} números y tiene que tener 22. Revisalo.`);
+  const b = document.getElementById('pc-ok'); if (b) b.disabled = true;
+  const args = { p_proveedor_cuit: dig(String(p.cuit || '')), p_proveedor_nombre: _provNom(p), p_titular: g('pc-tit'),
+    p_titular_cuit: tcuit, p_cbu: cbu || null, p_alias: g('pc-alias') || null, p_mp_email: g('pc-mp') || null, p_tipo_cuenta: null, p_origen: 'compras', p_proveedor_codigo: codigo };
+  const falla = m => { if (b) b.disabled = false; if (m) avisoError('No se pudo cargar la cuenta: ' + m); };
+  // (4-dic-2026, dato de Tesorería) La función de Tesorería exige SU permiso del Hub (tes.pagos_pendientes). Si está en «Pide
+  // permiso», solo acepta la autorización del Hub si viaja en ESE pedido, en el encabezado x-tes-autorizacion: h<id>, y todavía
+  // sin usar. Por eso no pasa por la puerta común (que la marca usada antes): se pide, se manda con el encabezado y recién
+  // después se marca usada.
+  const F = 'tes.pagos_pendientes', est = _AUT_ADMIN ? 'h' : (_HUB[F] || 'a');
+  if (est === 'o') return falla(`tu perfil no tiene habilitada la función "${_HUB_NOMBRE[F]}". Los permisos se manejan desde el Hub.`);
+  if (est === 'h'){
+    const { error } = await _AUT_RPC0('tesoreria_pago_destino_cargar', args);
+    if (error) return falla(error.message);
+    return _pfCuenta(codigo);
+  }
+  if (!window.ADORNO_AUTORIZAR || !ADORNO_AUTORIZAR.pedir) return falla('no cargó la ventana de autorización del Hub. Recargá la página.');
+  try {
+    const S = ((await sb.auth.getSession()).data || {}).session, sesion = S ? {email: (S.user && S.user.email) || '', token: S.access_token} : undefined;
+    if (!S) return falla('se venció la sesión. Volvé a entrar.');
+    const que = 'Cargar la cuenta de cobro de ' + _provNom(p);
+    const a = await ADORNO_AUTORIZAR.pedir({funcion: F, local: 'oficina', que: que.charAt(0).toLowerCase() + que.slice(1), resumen: que,
+      detalle: {operacion: que, proveedor: _provNom(p), titular: args.p_titular, titular_cuit: tcuit}, sesion});
+    if (!a) return falla('');   // canceló: queda el formulario como estaba
+    const r = await fetch(SUPABASE_URL + '/rest/v1/rpc/tesoreria_pago_destino_cargar', { method: 'POST',
+      headers: {'Content-Type': 'application/json', apikey: SUPABASE_ANON, Authorization: 'Bearer ' + S.access_token, 'x-tes-autorizacion': 'h' + a.id},
+      body: JSON.stringify(args) });
+    const j = await r.json().catch(() => null);
+    try { await ADORNO_AUTORIZAR.usar(a.id, {funcion: F, local: 'oficina', usado_en: que, sesion}); } catch (_) {}
+    if (!r.ok) return falla((j && (j.message || j.error)) || ('error ' + r.status));
+    _AUT_FROM0('compras_eventos').insert({usuario: a.nombre || '', accion: 'autorizacion', detalle: {operacion: que, autorizo: a.nombre, modo: a.modo, funcion: F, aut_id: a.id}}).then(() => {}, () => {});
+  } catch (e){ return falla((e && e.message) || String(e)); }
+  _pfCuenta(codigo);
+}
 async function guardarFichaProveedor(codigo, cuit){
   const g = id => (document.getElementById(id)?.value || '').trim();
   const _pOrig = _provCache.find(x => x.codigo === codigo) || {};
   const nombreForm = g('pf-nombre');
   const datos = { sku: g('pf-sku').toUpperCase(), nombre_propio: (nombreForm && nombreForm !== (_pOrig.nombre || '')) ? nombreForm : '',
-    condicion_pago:g('pf-cond'), cond_iva:g('pf-iva'), cbu:g('pf-cbu'), alias_cbu:g('pf-alias'),
+    condicion_pago:g('pf-cond'), cond_iva:g('pf-iva'),
     email_op:g('pf-mail'), moneda_habitual:g('pf-moneda'), domicilio:g('pf-dom'), notas:g('pf-notas'),
     pais:g('pf-pais'), es_exterior: !!document.getElementById('pf-ext')?.checked,
     compra_mercaderia: g('pf-merc') === 'si' ? true : g('pf-merc') === 'no' ? false : null,
@@ -3305,11 +3406,7 @@ async function guardarFichaProveedor(codigo, cuit){
   const volMal = datos.descuentos.find(d => ['monto_minimo','cantidad_minima'].includes(d.tipo) && !(d.umbral > 0 && d.porcentaje > 0));
   if (volMal) return alert('El descuento "' + (volMal.descripcion || volMal.tipo) + '" es por volumen: necesita el "Desde" y el %.');
   // 5) CBU: 22 dígitos con sus dos dígitos verificadores; uno mal cargado se descubre cuando el banco rechaza la transferencia
-  if (datos.cbu && !cbuValido(datos.cbu)){
-    const d = datos.cbu.replace(/\D/g,'');
-    return alert(d.length !== 22 ? `El CBU tiene ${d.length} dígitos y tiene que tener 22. Revisalo.` : 'El CBU no pasa la verificación del banco (dígitos verificadores): hay algún número mal copiado. Revisalo.');
-  }
-  datos.cbu = datos.cbu.replace(/\D/g,'');
+  // (4-dic-2026) el CBU ya no se guarda acá: la cuenta de cobro vive en Tesorería (_pfCuenta)
   const { error } = await sb.rpc('compras_proveedor_guardar', { p_codigo: codigo, p_datos: datos });
   if (error) return avisoError('No se pudo guardar: ' + error.message);
   if (cuit && _fRet.length){
@@ -3409,9 +3506,12 @@ async function confirmarAltaProveedor(){
     alert(`Ese proveedor ya existe: "${data.nombre}" (código ${data.codigo}).\n\nNo lo dupliqué. Buscalo en el listado y completá su ficha.`);
     cerrarModalP(); _provBusca = nombre; document.getElementById('prov-q').value = nombre; await buscarProveedores(); return;
   }
+  window._altaProvUltima = data || null;
   cerrarModalP(); _provBusca = nombre;
   const q = document.getElementById('prov-q'); if (q) q.value = nombre;
   await buscarProveedores();
+  // (4-dic-2026, JP) desde el 1-ene el alta espera su firma en Tesorería
+  if (data && data.pendiente) alert(`${nombre} quedó cargado, PENDIENTE de la autorización de JP.\n\nMientras tanto se pueden cargar y contabilizar sus facturas; la orden de pago y la cuenta de cobro quedan para cuando JP lo autorice.`);
 }
 
 // ═══ 🔍 Validación de CUIT contra ARCA (constancia de inscripción) ═══
@@ -8374,13 +8474,13 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('service-work
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js" integrity="sha384-JcnsjUPPylna1s1fvi1u12X5qjY5OL56iySh75FdtrwhO/SWXgMjoVqcKyIIWOLk" crossorigin="anonymous"></script>
 <script src="op-pdf.js?v=11"></script>
 <script src="pedidos.js?v=23"></script>
-<script src="clodi-acciones.js?v=1"></script><!-- (1-dic-2026) precargas de Clodi: _shared/ACCIONES_CLODI.md -->
+<script src="clodi-acciones.js?v=2"></script><!-- (1-dic-2026) precargas de Clodi: _shared/ACCIONES_CLODI.md -->
 <!-- (19-nov, JP) tablas tipo Excel: pieza común _shared/adorno-tablas.js (la pone _shared/inyectar_tablas.py, no editar la copia).
      Compras además pide las ventanas estirables desde las puntas y los bordes: -->
 <script>window.ADORNO_TABLAS_CONF = {ventanas: '#prov-modal, [id$="-overlay"]'};</script>
 <script src="equiv-import.js?v=8"></script>
 <script src="juegos.js?v=6"></script>
-<script src="manual.js?v=184"></script>
+<script src="manual.js?v=185"></script>
 <script src="adorno-tablas.js?v=cae6bdbf"></script>
 </body>
 </html>

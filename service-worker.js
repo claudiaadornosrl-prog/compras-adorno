@@ -1,4 +1,4 @@
-const CACHE_VERSION = 'compras-v277-precargas-clodi';
+const CACHE_VERSION = 'compras-v278-altas-y-cuenta-de-cobro';
 const ASSETS = ['./', './index.html', './manual.js', './op-pdf.js', './logo-ca.png', './firma-jp.jpg', './pedidos.js', './clodi-acciones.js', './adorno-tablas.js', './equiv-import.js', './juegos.js', './manifest.webmanifest',
                 './fonts/URWGothic-Book.ttf'];
 self.addEventListener('install', e => {

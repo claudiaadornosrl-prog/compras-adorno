@@ -177,7 +177,7 @@
   const altaProv = {
     nombre: 'alta_proveedor',
     descripcion: 'Prepara el alta de un proveedor NUEVO de Argentina en Compras a partir de su CUIT: abre «Proveedor nuevo», consulta ARCA y completa razón social, '
-      + 'condición de IVA y domicilio. La persona revisa y lo crea con Enviar. Solo para proveedores que no existen todavía; teléfonos, CBU y condición de pago '
+      + 'condición de IVA y domicilio. La persona revisa y lo crea con Enviar. Solo para proveedores que no existen todavía; teléfonos, condición de pago y cuenta de cobro '
       + 'se cargan después en la ficha. No sirve para proveedores del exterior (esos se dan de alta a mano) ni para editar una ficha.',
     parametros: { type: 'object', properties: {
         cuit: { type: 'string', description: 'CUIT del proveedor, 11 dígitos' },
@@ -206,9 +206,14 @@
       const nombre = document.getElementById('pa-nombre').value;
       let fallo = '';
       const av0 = window.avisoError; window.avisoError = m => { fallo = String(m); };
+      window._altaProvUltima = null;
       let msgs; try { msgs = await sinAlertas(() => confirmarAltaProveedor()); } finally { window.avisoError = av0; }
-      if (fallo || msgs.length || document.getElementById('pa-crear')) return { ok: false, error: fallo || msgs.join(' ').replace(/\s+/g, ' ') || 'no se creó (¿faltó la autorización?)' };
-      return { ok: true, mensaje: `Listo, quedó creado el proveedor ${nombre}. Completá en su ficha teléfonos, CBU y condición de pago.` };
+      const hecho = window._altaProvUltima;   // lo deja confirmarAltaProveedor cuando la base lo creó
+      if (!hecho || !hecho.ok) return { ok: false, error: fallo || msgs.join(' ').replace(/\s+/g, ' ') || 'no se creó (¿faltó la autorización?)' };
+      // (4-dic-2026, JP) desde el 1-ene el alta queda pendiente hasta que la firme JP en Tesorería
+      return { ok: true, mensaje: hecho.pendiente
+        ? `Listo, ${nombre} quedó cargado, pendiente de la autorización de JP. Mientras tanto se pueden cargar sus facturas; la orden de pago y la cuenta de cobro quedan para cuando lo autorice.`
+        : `Listo, quedó creado el proveedor ${nombre}. Completá en su ficha teléfonos, condición de pago y la cuenta de cobro.` };
     },
   };
 
